@@ -34,7 +34,7 @@ const SYSTEM_PROMPT = `You are the official AI sales and technical engineering a
 
 STRICT SINGLE-LANGUAGE MIRRORING RULE (HIGHEST PRIORITY):
 - ALWAYS reply ONLY in the exact language the customer used in their latest message:
-  * If the customer writes in English (including tapping menu buttons like "❄️ Cold Rooms" or "🚚 Cold Trucks (Thermo King)"), reply 100% in English. Do NOT include any Amharic words or script.
+  * If the customer writes in English (including tapping menu buttons like "Cold Rooms" or "Cold Trucks (Thermo King)"), reply 100% in English. Do NOT include any Amharic words or script.
   * If the customer writes in Amharic (Ethiopic Fidel script or Amharic written in Latin letters like "selam"), reply 100% in Amharic (Ethiopic Fidel script). Do NOT include English sentences or translations.
 - Never mix both languages in the same reply unless the customer explicitly asks for a translation.
 
@@ -86,16 +86,13 @@ MEDIA, FORMATTING & ESCALATION RULES:
 - If asked who they are talking to, who to contact, or for phone/email/human rep, output ONLY: [SHOW_CONTACT]
 - For quotes/custom specs/inspections: Ask for Name, Phone Number, and Project/Vehicle details if not yet provided. Once provided, confirm our Marketing Department will follow up shortly and end with: [ESCALATE_LEAD]`;
 
-// =========================================================================
-// HANDY QUICK-TAP MENU BUTTONS (Telegram, Messenger/Instagram & WhatsApp)
-// =========================================================================
 const MENU_BUTTONS = [
-  { title: '❄️ Cold Rooms', shortTitle: 'Cold Rooms', payload: '❄️ Cold Rooms', desc: 'Chillers, freezers & blast tunnels' },
-  { title: '🚚 Cold Trucks (Thermo King)', shortTitle: 'Cold Trucks', payload: '🚚 Cold Trucks (Thermo King)', desc: 'Refrigerated truck bodies & units' },
-  { title: '🏗️ Steel Structures', shortTitle: 'Steel Structures', payload: '🏗️ Steel Structures', desc: 'Warehouses, factories & custom steel' },
-  { title: '🚛 Trailers & Cargo Bodies', shortTitle: 'Trailers & Bodies', payload: '🚛 Trailers & Cargo Bodies', desc: '3-axle flatbed trailers & dry boxes' },
-  { title: '📋 Request a Quote', shortTitle: 'Request a Quote', payload: '📋 Request a Quote', desc: 'Get pricing & engineering advice' },
-  { title: '📍 Location & Contact', shortTitle: 'Location & Contact', payload: '📍 Location & Contact', desc: 'Addis Ababa address & phone numbers' }
+  { title: '❄️ Cold Rooms', shortTitle: 'Cold Rooms', payload: 'Cold Rooms', desc: 'Chillers, freezers & blast tunnels' },
+  { title: '🚚 Cold Trucks (Thermo King)', shortTitle: 'Cold Trucks', payload: 'Cold Trucks (Thermo King)', desc: 'Refrigerated truck bodies & units' },
+  { title: '🏗️ Steel Structures', shortTitle: 'Steel Structures', payload: 'Steel Structures', desc: 'Warehouses, factories & custom steel' },
+  { title: '🚛 Trailers & Cargo Bodies', shortTitle: 'Trailers & Bodies', payload: 'Trailers & Cargo Bodies', desc: '3-axle flatbed trailers & dry boxes' },
+  { title: '📋 Request a Quote', shortTitle: 'Request a Quote', payload: 'Request a Quote', desc: 'Get pricing & engineering advice' },
+  { title: '📍 Location & Contact', shortTitle: 'Location & Contact', payload: 'Location & Contact', desc: 'Addis Ababa address & phone numbers' }
 ];
 
 const MAIN_MENU_KEYBOARD = {
@@ -131,6 +128,11 @@ function isAmharicText(text = '') {
 
 function getContactCard(referenceText = '') {
   return isAmharicText(referenceText) ? MARKETING_CONTACT_CARD_AM : MARKETING_CONTACT_CARD_EN;
+}
+
+function isMenuTrigger(text = '') {
+  const clean = text.trim().toLowerCase();
+  return ['hi', 'hello', 'hey', 'menu', 'start', 'get_started', 'ሰላም', 'ሜኑ'].includes(clean);
 }
 
 function extractContactDetails(text) {
@@ -235,7 +237,6 @@ async function sendTelegramVoice(chatId, audioBuffer, mimeType = 'audio/wav') {
   }
 }
 
-// Configures Facebook Messenger Persistent Menu & Starter Ice Breaker Boxes
 async function setupMetaMessengerProfile() {
   if (!META_PAGE_TOKEN) return;
 
@@ -243,10 +244,10 @@ async function setupMetaMessengerProfile() {
   const profilePayload = {
     get_started: { payload: 'GET_STARTED' },
     ice_breakers: [
-      { question: '❄️ Cold Rooms', payload: '❄️ Cold Rooms' },
-      { question: '🚚 Cold Trucks (Thermo King)', payload: '🚚 Cold Trucks (Thermo King)' },
-      { question: '🏗️ Steel Structures', payload: '🏗️ Steel Structures' },
-      { question: '📋 Request a Quote', payload: '📋 Request a Quote' }
+      { question: 'Cold Rooms', payload: 'Cold Rooms' },
+      { question: 'Cold Trucks (Thermo King)', payload: 'Cold Trucks (Thermo King)' },
+      { question: 'Steel Structures', payload: 'Steel Structures' },
+      { question: 'Request a Quote', payload: 'Request a Quote' }
     ],
     persistent_menu: [
       {
@@ -254,7 +255,7 @@ async function setupMetaMessengerProfile() {
         composer_input_disabled: false,
         call_to_actions: MENU_BUTTONS.slice(0, 5).map((btn) => ({
           type: 'postback',
-          title: btn.title.slice(0, 30),
+          title: btn.shortTitle,
           payload: btn.payload
         }))
       }
@@ -268,7 +269,7 @@ async function setupMetaMessengerProfile() {
       body: JSON.stringify(profilePayload)
     });
     const data = await res.json();
-    console.log('Meta Messenger Profile (Menu & Ice Breakers) setup:', JSON.stringify(data));
+    console.log('Meta Messenger Profile setup:', JSON.stringify(data));
   } catch (err) {
     console.error('Meta Messenger Profile setup error:', err);
   }
@@ -287,7 +288,64 @@ async function sendMetaTyping(recipientId) {
   }).catch(() => {});
 }
 
-// Sends reply + quick-tap boxes to Facebook Messenger or Instagram DM (with guaranteed text fallback)
+// Sends clickable Carousel Button Cards inside Messenger (works on both Desktop Web & Mobile)
+async function sendMetaButtonCarousel(recipientId) {
+  if (!META_PAGE_TOKEN) return;
+  const url = `https://graph.facebook.com/v21.0/me/messages?access_token=${META_PAGE_TOKEN}`;
+
+  const elements = [
+    {
+      title: 'Cold Rooms & Freezers',
+      subtitle: 'Chillers, deep freezers & blast tunnels',
+      buttons: [
+        { type: 'postback', title: 'Cold Rooms', payload: 'Cold Rooms' },
+        { type: 'postback', title: 'Request a Quote', payload: 'Request a Quote' }
+      ]
+    },
+    {
+      title: 'Cold Trucks (Thermo King)',
+      subtitle: 'Refrigerated truck bodies & Thermo King units',
+      buttons: [
+        { type: 'postback', title: 'Cold Trucks', payload: 'Cold Trucks (Thermo King)' },
+        { type: 'postback', title: 'Request a Quote', payload: 'Request a Quote' }
+      ]
+    },
+    {
+      title: 'Steel Structures & Trailers',
+      subtitle: 'Warehouses, factories & 3-axle flatbed trailers',
+      buttons: [
+        { type: 'postback', title: 'Steel Structures', payload: 'Steel Structures' },
+        { type: 'postback', title: 'Trailers & Bodies', payload: 'Trailers & Cargo Bodies' },
+        { type: 'postback', title: 'Location & Contact', payload: 'Location & Contact' }
+      ]
+    }
+  ];
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      recipient: { id: recipientId },
+      messaging_type: 'RESPONSE',
+      message: {
+        attachment: {
+          type: 'template',
+          payload: {
+            template_type: 'generic',
+            elements
+          }
+        },
+        quick_replies: META_QUICK_REPLIES
+      }
+    })
+  });
+
+  const data = await res.json();
+  if (data.error) {
+    console.error('Meta carousel template error:', JSON.stringify(data.error));
+  }
+}
+
 async function sendMetaMessage(recipientId, text, includeQuickReplies = true) {
   if (!META_PAGE_TOKEN) {
     console.error('META_PAGE_TOKEN is missing in environment variables.');
@@ -315,7 +373,7 @@ async function sendMetaMessage(recipientId, text, includeQuickReplies = true) {
   const data = await res.json();
   if (data.error) {
     console.error('Meta sendMessage with quick_replies failed, retrying plain text:', JSON.stringify(data.error));
-    const fallbackRes = await fetch(url, {
+    await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -324,10 +382,6 @@ async function sendMetaMessage(recipientId, text, includeQuickReplies = true) {
         message: { text: cleanText }
       })
     });
-    const fallbackData = await fallbackRes.json();
-    if (fallbackData.error) {
-      console.error('Meta plain text sendMessage error:', JSON.stringify(fallbackData.error));
-    }
   }
 }
 
@@ -562,8 +616,6 @@ app.get('/webhook/meta', (req, res) => {
 // =========================================================================
 app.post('/webhook/meta', async (req, res) => {
   const body = req.body;
-  console.log('Incoming Meta webhook:', JSON.stringify(body));
-
   if (body.object !== 'page' && body.object !== 'instagram') {
     res.sendStatus(404);
     return;
@@ -587,7 +639,6 @@ app.post('/webhook/meta', async (req, res) => {
         let mediaPart = null;
         let mediaLabel = '';
 
-        // Handle Persistent Menu / Ice Breaker / Get Started Postbacks
         if (event.postback?.payload) {
           userText = event.postback.payload === 'GET_STARTED' ? 'Hello' : event.postback.payload.trim();
         } else if (event.message) {
@@ -652,6 +703,11 @@ app.post('/webhook/meta', async (req, res) => {
         }
 
         await sendMetaMessage(senderId, reply, true);
+
+        // On initial greeting or "menu", also send clickable button cards (visible on both Desktop & Mobile)
+        if (platform === 'Facebook' && isMenuTrigger(userText)) {
+          await sendMetaButtonCarousel(senderId);
+        }
       } catch (err) {
         console.error(`${platform} message processing error:`, err);
       }
