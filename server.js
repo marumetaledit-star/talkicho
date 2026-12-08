@@ -338,7 +338,7 @@ function pcmToWavBuffer(pcmBuffer, sampleRate = 24000, numChannels = 1, bitsPerS
 }
 
 async function generateGeminiVoice(textToSpeak) {
-  const ttsModels = ['gemini-2.5-flash-preview-tts'];
+  const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts', 'gemini-2.5-flash-preview-tts'];
   for (const modelName of ttsModels) {
     try {
       const response = await ai.models.generateContent({
@@ -392,7 +392,7 @@ async function askAssistant(chatId, userMessage, mediaPart = null, mediaLabel = 
   const conversationPrompt = getConversationContext(chatId, loggedText);
   const contents = mediaPart ? [conversationPrompt, mediaPart] : conversationPrompt;
 
-  const modelsToTry = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+  const modelsToTry = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
   let lastError;
 
   for (const modelName of modelsToTry) {
@@ -850,7 +850,7 @@ app.post('/webhook/telegram', async (req, res) => {
     console.error('Webhook processing error:', err);
     await sendTelegramMessage(
       chatId,
-      `⚠️ Debug Error: ${err?.message || String(err)}\n\nPlease paste this error message so we can fix it immediately.`
+      'ይቅርታ፣ ሲስተሙ ላይ ትንሽ መቆራረጥ አጋጥሟል። እባክዎ ትንሽ ቆይተው እንደገና ይሞክሩ።\n\nSorry, there was a temporary connection issue. Please try again shortly.'
     );
   }
 });
