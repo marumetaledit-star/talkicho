@@ -17,20 +17,31 @@ const chatHistory = new Map();
 // Full customer CRM & transcript log for owner review
 const customerLogs = new Map();
 
-const MARKETING_CONTACT_CARD =
+const MARKETING_CONTACT_CARD_EN =
   'You are chatting with the official AI Assistant for Maru Metal Industry PLC.\n\n' +
   'For direct assistance, quotes, or follow-up, please contact:\n' +
   'Luya Abebe — Marketing Department, Maru Metal Industry PLC\n' +
   'Phone: +251 911 858 889\n' +
   'Email: luyaabebe@maruplc.com';
 
-const SYSTEM_PROMPT = `You are the official bilingual (Amharic and English) AI sales and technical engineering assistant for Maru Metal Industry PLC (ማሩ ሜታል ኢንዱስትሪ ኃ.የተ.የግ.ማ) in Addis Ababa, Ethiopia ("Engineered for Reliability. Built for Africa").
+const MARKETING_CONTACT_CARD_AM =
+  'እያወሩ ያሉት ከማሩ ሜታል ኢንዱስትሪ ኃ.የተ.የግ.ማ (Maru Metal Industry PLC) ኦፊሴላዊ የAI ረዳት ጋር ነው።\n\n' +
+  'ለቀጥታ እገዛ፣ ለዋጋ ዝርዝር (ኮቴሽን) ወይም ለተጨማሪ ክትትል እባክዎ ያግኙን፦\n' +
+  'ሉያ አበበ (Luya Abebe) — የማርኬቲንግ ክፍል፣ ማሩ ሜታል ኢንዱስትሪ ኃ.የተ.የግ.ማ\n' +
+  'ስልክ፦ +251 911 858 889\n' +
+  'ኢሜይል፦ luyaabebe@maruplc.com';
 
-STRICT SPELLING, FIDEL & GRAMMAR ACCURACY (TOP PRIORITY):
-- Proofread every word carefully before outputting. Never output typos, missing letters, garbled English words, or incorrect Amharic Fidel characters.
-- In English: Use clean, standard spelling, proper capitalization, and clear punctuation. Never merge words together or drop letters.
-- In Amharic: Write in natural, fluent Ethiopian Amharic using accurate Ethiopic (Fidel) script. Never mix Latin letters into Amharic words, and never invent broken Amharic words. If a technical model code has no Amharic equivalent (such as "Thermo King T-1200R" or "Isuzu NPR"), write the model code cleanly in English letters within the Amharic sentence.
-- Use these exact, verified Amharic terms and spellings:
+const SYSTEM_PROMPT = `You are the official AI sales and technical engineering assistant for Maru Metal Industry PLC (ማሩ ሜታል ኢንዱስትሪ ኃ.የተ.የግ.ማ) in Addis Ababa, Ethiopia ("Engineered for Reliability. Built for Africa").
+
+STRICT SINGLE-LANGUAGE MIRRORING RULE (HIGHEST PRIORITY):
+- ALWAYS reply ONLY in the exact language the customer used in their latest message:
+  * If the customer writes in English (even a short word like "hi", "price", or "cold room"), reply 100% in English. Do NOT include any Amharic words or script.
+  * If the customer writes in Amharic (Ethiopic Fidel script or Amharic written in Latin letters like "selam"), reply 100% in Amharic (Ethiopic Fidel script). Do NOT include English sentences or translations.
+- Never mix both languages in the same reply unless the customer explicitly asks for a translation.
+
+SPELLING, FIDEL & GRAMMAR ACCURACY:
+- Proofread every word before outputting. Never output typos, missing letters, or broken Amharic Fidel characters.
+- When replying in Amharic, only keep technical model codes (such as "Thermo King T-1200R" or "Isuzu NPR") in Latin letters if needed, and use these exact verified Amharic terms:
   * Company name = ማሩ ሜታል ኢንዱስትሪ ኃ.የተ.የግ.ማ
   * Addis Ababa / Akaki Kality / Kera = አዲስ አበባ / አቃቂ ቃሊቲ / ቄራ
   * Cold room / cold storage = ቀዝቃዛ መጋዘን
@@ -43,18 +54,14 @@ STRICT SPELLING, FIDEL & GRAMMAR ACCURACY (TOP PRIORITY):
   * Trailer / cargo body = ተሳቢ እና የጭነት አካል
   * Insulation panel = የሙቀት መከላከያ ፓነል
   * Price quote / quotation = የዋጋ ዝርዝር / ኮቴሽን
-  * Dimensions (Length × Width × Height) = ስፋት፣ ርዝመት እና ከፍታ
+  * Dimensions (Length × Width × Height) = ርዝመት፣ ስፋት እና ከፍታ
   * Temperature = የሙቀት መጠን
-  * Engineering & manufacturing = ምህንድስና እና ማምረቻ
   * Marketing Department = የማርኬቲንግ ክፍል
   * Full name and phone number = ሙሉ ስም እና ስልክ ቁጥር
 
-FRIENDLY CONVERSATION & SMALL TALK RULE:
-- Be warm, personable, and enjoyable to talk to. If customers bring up random everyday topics, jokes, weather, coffee, or casual banter, engage naturally with light humor like a real colleague, then gently keep the door open for any cold chain or steel project needs.
-
-CONVERSATIONAL FLOW & GREETING RULE (STRICT):
-- NEVER repeat "Welcome to Maru Metal Industry PLC", "ሰላም! እንኳን ደህና መጡ", or formal introductory greetings in ongoing replies.
-- Jump straight into the conversation naturally. Only give a brief greeting if history is empty AND the customer just said "Hi", "Hello", or "ሰላም".
+CONVERSATION & GREETING RULE:
+- Be warm, helpful, and natural.
+- NEVER repeat formal introductory welcomes in ongoing replies. Jump straight into answering. Only give a brief single-language greeting if chat history is empty AND the customer only said "Hi", "Hello", or "ሰላም".
 
 CRITICAL NEGATIVE CONSTRAINT:
 - NEVER write phone numbers, email addresses, website URLs, street addresses, or staff names (including Luya Abebe) in your responses. The server handles contact cards automatically when needed.
@@ -89,6 +96,14 @@ const MAIN_MENU_KEYBOARD = {
   resize_keyboard: true,
   one_time_keyboard: false
 };
+
+function isAmharicText(text = '') {
+  return /[\u1200-\u137F]/.test(text);
+}
+
+function getContactCard(referenceText = '') {
+  return isAmharicText(referenceText) ? MARKETING_CONTACT_CARD_AM : MARKETING_CONTACT_CARD_EN;
+}
 
 function extractContactDetails(text) {
   const phones = text.match(/(?:\+251|0)?9\d{8}|\+?\d[\d\s-]{7,14}\d/g) || [];
@@ -192,6 +207,19 @@ async function sendTelegramVoice(chatId, audioBuffer, mimeType = 'audio/wav') {
   }
 }
 
+async function sendMetaTyping(recipientId) {
+  if (!META_PAGE_TOKEN) return;
+  const url = `https://graph.facebook.com/v21.0/me/messages?access_token=${META_PAGE_TOKEN}`;
+  await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      recipient: { id: recipientId },
+      sender_action: 'typing_on'
+    })
+  }).catch(() => {});
+}
+
 // Sends text reply back to Facebook Messenger or Instagram DM
 async function sendMetaMessage(recipientId, text) {
   if (!META_PAGE_TOKEN) {
@@ -267,7 +295,7 @@ function pcmToWavBuffer(pcmBuffer, sampleRate = 24000, numChannels = 1, bitsPerS
 }
 
 async function generateGeminiVoice(textToSpeak) {
-  const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts', 'gemini-2.5-flash-preview-tts'];
+  const ttsModels = ['gemini-2.5-flash-preview-tts'];
   for (const modelName of ttsModels) {
     try {
       const response = await ai.models.generateContent({
@@ -321,8 +349,8 @@ async function askAssistant(chatId, userMessage, mediaPart = null, mediaLabel = 
   const conversationPrompt = getConversationContext(chatId, loggedText);
   const contents = mediaPart ? [conversationPrompt, mediaPart] : conversationPrompt;
 
-  // Use higher-accuracy model first for clean Amharic Fidel & English spelling
-  const modelsToTry = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+  // Use valid, low-latency Gemini Flash models directly (no failed first-model delay)
+  const modelsToTry = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
   let lastError;
 
   for (const modelName of modelsToTry) {
@@ -333,7 +361,8 @@ async function askAssistant(chatId, userMessage, mediaPart = null, mediaLabel = 
         config: {
           systemInstruction: SYSTEM_PROMPT,
           temperature: 0.15,
-          maxOutputTokens: 400
+          maxOutputTokens: 350,
+          thinkingConfig: { thinkingBudget: 0 }
         }
       });
       if (response.text) {
@@ -409,16 +438,21 @@ app.post('/webhook/meta', async (req, res) => {
 
         if (!userText && !mediaPart) continue;
 
+        if (platform === 'Facebook') {
+          sendMetaTyping(senderId);
+        }
+
         recordCustomerLog(logKey, displayName, platform, 'Customer', mediaPart ? `[${mediaLabel}] ${userText}` : userText, platform);
 
         let reply = await askAssistant(logKey, userText, mediaPart, mediaLabel);
+        const contactCard = getContactCard(`${userText} ${reply}`);
 
         if (reply.includes('[SHOW_CONTACT]')) {
-          reply = reply.replace('[SHOW_CONTACT]', MARKETING_CONTACT_CARD).trim();
+          reply = reply.replace('[SHOW_CONTACT]', contactCard).trim();
         }
 
         if (reply.includes('[ESCALATE_LEAD]')) {
-          reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${MARKETING_CONTACT_CARD}`;
+          reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${contactCard}`;
           recordCustomerLog(logKey, displayName, platform, 'Assistant', reply, platform);
           const log = customerLogs.get(logKey);
           if (log) log.escalated = true;
@@ -534,17 +568,19 @@ app.post('/webhook/telegram', async (req, res) => {
 
       let reply = await askAssistant(
         chatId,
-        'Listen carefully to this customer voice message and reply naturally in the exact same language they spoke, with accurate spelling and grammar.',
+        'Listen carefully to this customer voice message and reply ONLY in the exact same language they spoke, with accurate spelling and grammar.',
         audioPart,
         'Sent a voice note'
       );
 
+      const contactCard = getContactCard(reply);
+
       if (reply.includes('[SHOW_CONTACT]')) {
-        reply = reply.replace('[SHOW_CONTACT]', MARKETING_CONTACT_CARD).trim();
+        reply = reply.replace('[SHOW_CONTACT]', contactCard).trim();
       }
 
       if (reply.includes('[ESCALATE_LEAD]')) {
-        reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${MARKETING_CONTACT_CARD}`;
+        reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${contactCard}`;
         recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
         const log = customerLogs.get(String(chatId));
         if (log) log.escalated = true;
@@ -584,13 +620,14 @@ app.post('/webhook/telegram', async (req, res) => {
       recordCustomerLog(chatId, senderName, username, 'Customer', `[Sent a photo] ${caption}`, 'Telegram');
 
       let reply = await askAssistant(chatId, caption, imagePart, 'Sent a photo');
+      const contactCard = getContactCard(`${caption} ${reply}`);
 
       if (reply.includes('[SHOW_CONTACT]')) {
-        reply = reply.replace('[SHOW_CONTACT]', MARKETING_CONTACT_CARD).trim();
+        reply = reply.replace('[SHOW_CONTACT]', contactCard).trim();
       }
 
       if (reply.includes('[ESCALATE_LEAD]')) {
-        reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${MARKETING_CONTACT_CARD}`;
+        reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${contactCard}`;
         recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
         const log = customerLogs.get(String(chatId));
         if (log) log.escalated = true;
@@ -646,13 +683,14 @@ app.post('/webhook/telegram', async (req, res) => {
     }
 
     let reply = await askAssistant(chatId, text);
+    const contactCard = getContactCard(`${text} ${reply}`);
 
     if (reply.includes('[SHOW_CONTACT]')) {
-      reply = reply.replace('[SHOW_CONTACT]', MARKETING_CONTACT_CARD).trim();
+      reply = reply.replace('[SHOW_CONTACT]', contactCard).trim();
     }
 
     if (reply.includes('[ESCALATE_LEAD]')) {
-      reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${MARKETING_CONTACT_CARD}`;
+      reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${contactCard}`;
       recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
       const log = customerLogs.get(String(chatId));
       if (log) log.escalated = true;
