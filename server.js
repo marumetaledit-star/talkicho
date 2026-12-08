@@ -392,7 +392,7 @@ async function askAssistant(chatId, userMessage, mediaPart = null, mediaLabel = 
   const conversationPrompt = getConversationContext(chatId, loggedText);
   const contents = mediaPart ? [conversationPrompt, mediaPart] : conversationPrompt;
 
-  const modelsToTry = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+  const modelsToTry = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
   let lastError;
 
   for (const modelName of modelsToTry) {
@@ -820,4 +820,42 @@ app.post('/webhook/telegram', async (req, res) => {
     let reply = await askAssistant(chatId, text);
     const contactCard = getContactCard(`${text} ${reply}`);
 
-    if (reply.includes('
+    if (reply.includes('[SHOW_CONTACT]')) {
+      reply = reply.replace('[SHOW_CONTACT]', contactCard).trim();
+    }
+
+    if (reply.includes('[ESCALATE_LEAD]')) {
+      reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${contactCard}`;
+      recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
+      const log = customerLogs.get(String(chatId));
+      if (log) log.escalated = true;
+
+      if (OWNER_ID) {
+        const phoneStr = log?.phones?.length ? log.phones.join(', ') : 'Check transcript';
+        const fullTranscript = log ? log.messages.join('\n') : text;
+        const alertText =
+          `🚨 Maru Metal — New Customer Lead\n\n` +
+          `👤 Customer: ${senderName} (${username})\n` +
+          `🆔 Chat ID: ${chatId}\n` +
+          `📞 Detected Phone: ${phoneStr}\n\n` +
+          `💬 Full Conversation:\n${fullTranscript}`;
+        await sendLongTelegramMessage(OWNER_ID, alertText);
+      }
+    } else {
+      recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
+    }
+
+    await sendTelegramMessage(chatId, reply, MAIN_MENU_KEYBOARD);
+  } catch (err) {
+    console.error('Webhook processing error:', err);
+    await sendTelegramMessage(
+      chatId,
+      `⚠️ Debug Error: ${err?.message || String(err)}\n\nPlease paste this error message so we can fix it immediately.`
+    );
+  }
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log('Maru Metal Industry PLC Assistant Server Live');
+});
