@@ -34,7 +34,7 @@ const SYSTEM_PROMPT = `You are the official AI sales and technical engineering a
 
 STRICT SINGLE-LANGUAGE MIRRORING RULE (HIGHEST PRIORITY):
 - ALWAYS reply ONLY in the exact language the customer used in their latest message:
-  * If the customer writes in English (even a short word like "hi", "price", or "cold room"), reply 100% in English. Do NOT include any Amharic words or script.
+  * If the customer writes in English (including tapping menu buttons like "❄️ Cold Rooms" or "🚚 Cold Trucks (Thermo King)"), reply 100% in English. Do NOT include any Amharic words or script.
   * If the customer writes in Amharic (Ethiopic Fidel script or Amharic written in Latin letters like "selam"), reply 100% in Amharic (Ethiopic Fidel script). Do NOT include English sentences or translations.
 - Never mix both languages in the same reply unless the customer explicitly asks for a translation.
 
@@ -86,6 +86,18 @@ MEDIA, FORMATTING & ESCALATION RULES:
 - If asked who they are talking to, who to contact, or for phone/email/human rep, output ONLY: [SHOW_CONTACT]
 - For quotes/custom specs/inspections: Ask for Name, Phone Number, and Project/Vehicle details if not yet provided. Once provided, confirm our Marketing Department will follow up shortly and end with: [ESCALATE_LEAD]`;
 
+// =========================================================================
+// HANDY QUICK-TAP MENU BUTTONS (Telegram, Messenger/Instagram & WhatsApp)
+// =========================================================================
+const MENU_BUTTONS = [
+  { title: '❄️ Cold Rooms', shortTitle: 'Cold Rooms', payload: '❄️ Cold Rooms', desc: 'Chillers, freezers & blast tunnels' },
+  { title: '🚚 Cold Trucks (Thermo King)', shortTitle: 'Cold Trucks', payload: '🚚 Cold Trucks (Thermo King)', desc: 'Refrigerated truck bodies & units' },
+  { title: '🏗️ Steel Structures', shortTitle: 'Steel Structures', payload: '🏗️ Steel Structures', desc: 'Warehouses, factories & custom steel' },
+  { title: '🚛 Trailers & Cargo Bodies', shortTitle: 'Trailers & Bodies', payload: '🚛 Trailers & Cargo Bodies', desc: '3-axle flatbed trailers & dry boxes' },
+  { title: '📋 Request a Quote', shortTitle: 'Request a Quote', payload: '📋 Request a Quote', desc: 'Get pricing & engineering advice' },
+  { title: '📍 Location & Contact', shortTitle: 'Location & Contact', payload: '📍 Location & Contact', desc: 'Addis Ababa address & phone numbers' }
+];
+
 const MAIN_MENU_KEYBOARD = {
   keyboard: [
     [{ text: '❄️ Cold Rooms' }, { text: '🚚 Cold Trucks (Thermo King)' }],
@@ -95,6 +107,23 @@ const MAIN_MENU_KEYBOARD = {
   resize_keyboard: true,
   one_time_keyboard: false
 };
+
+const META_QUICK_REPLIES = MENU_BUTTONS.map((btn) => ({
+  content_type: 'text',
+  title: btn.shortTitle,
+  payload: btn.payload
+}));
+
+const LOCATION_CONTACT_CARD_EN =
+  'Maru Metal Industry PLC — Addis Ababa, Ethiopia\n\n' +
+  'Marketing Contact: Luya Abebe (Marketing Department)\n' +
+  'Direct Phone: +251 911 858 889\n' +
+  'Direct Email: luyaabebe@maruplc.com\n\n' +
+  'Address: Woreda 05, Akaki/Kality Subcity (Facilities in Akaki/Kality & Kera)\n' +
+  'Working Hours: 09:00 AM – 05:00 PM\n' +
+  'Office Lines: +251 11 437 59 73 | +251 11 439 82 54 | +251 11 462 43 10 | +251 99 359 79 28\n' +
+  'General Email: info@maruplc.com\n' +
+  'Website: www.maruplc.com';
 
 function isAmharicText(text = '') {
   return /[\u1200-\u137F]/.test(text);
@@ -206,6 +235,45 @@ async function sendTelegramVoice(chatId, audioBuffer, mimeType = 'audio/wav') {
   }
 }
 
+// Configures Facebook Messenger Persistent Menu & Starter Ice Breaker Boxes
+async function setupMetaMessengerProfile() {
+  if (!META_PAGE_TOKEN) return;
+
+  const url = `https://graph.facebook.com/v21.0/me/messenger_profile?access_token=${META_PAGE_TOKEN}`;
+  const profilePayload = {
+    get_started: { payload: 'GET_STARTED' },
+    ice_breakers: [
+      { question: '❄️ Cold Rooms', payload: '❄️ Cold Rooms' },
+      { question: '🚚 Cold Trucks (Thermo King)', payload: '🚚 Cold Trucks (Thermo King)' },
+      { question: '🏗️ Steel Structures', payload: '🏗️ Steel Structures' },
+      { question: '📋 Request a Quote', payload: '📋 Request a Quote' }
+    ],
+    persistent_menu: [
+      {
+        locale: 'default',
+        composer_input_disabled: false,
+        call_to_actions: MENU_BUTTONS.slice(0, 5).map((btn) => ({
+          type: 'postback',
+          title: btn.title.slice(0, 30),
+          payload: btn.payload
+        }))
+      }
+    ]
+  };
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(profilePayload)
+    });
+    const data = await res.json();
+    console.log('Meta Messenger Profile (Menu & Ice Breakers) setup:', JSON.stringify(data));
+  } catch (err) {
+    console.error('Meta Messenger Profile setup error:', err);
+  }
+}
+
 async function sendMetaTyping(recipientId) {
   if (!META_PAGE_TOKEN) return;
   const url = `https://graph.facebook.com/v21.0/me/messages?access_token=${META_PAGE_TOKEN}`;
@@ -219,25 +287,47 @@ async function sendMetaTyping(recipientId) {
   }).catch(() => {});
 }
 
-async function sendMetaMessage(recipientId, text) {
+// Sends reply + quick-tap boxes to Facebook Messenger or Instagram DM (with guaranteed text fallback)
+async function sendMetaMessage(recipientId, text, includeQuickReplies = true) {
   if (!META_PAGE_TOKEN) {
     console.error('META_PAGE_TOKEN is missing in environment variables.');
     return;
   }
 
+  const cleanText = text.slice(0, 1950);
   const url = `https://graph.facebook.com/v21.0/me/messages?access_token=${META_PAGE_TOKEN}`;
+
+  const messagePayload = { text: cleanText };
+  if (includeQuickReplies) {
+    messagePayload.quick_replies = META_QUICK_REPLIES;
+  }
+
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       recipient: { id: recipientId },
-      message: { text: text.slice(0, 1950) }
+      messaging_type: 'RESPONSE',
+      message: messagePayload
     })
   });
 
   const data = await res.json();
   if (data.error) {
-    console.error('Meta sendMessage error:', JSON.stringify(data.error));
+    console.error('Meta sendMessage with quick_replies failed, retrying plain text:', JSON.stringify(data.error));
+    const fallbackRes = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipient: { id: recipientId },
+        messaging_type: 'RESPONSE',
+        message: { text: cleanText }
+      })
+    });
+    const fallbackData = await fallbackRes.json();
+    if (fallbackData.error) {
+      console.error('Meta plain text sendMessage error:', JSON.stringify(fallbackData.error));
+    }
   }
 }
 
@@ -257,14 +347,43 @@ async function sendWhatsAppMessage(toPhone, text) {
     body: JSON.stringify({
       messaging_product: 'whatsapp',
       to: toPhone,
-      type: 'text',
-      text: { body: text.slice(0, 4000) }
+      type: 'interactive',
+      interactive: {
+        type: 'list',
+        body: { text: text.slice(0, 1024) },
+        action: {
+          button: 'Select a Topic',
+          sections: [
+            {
+              title: 'Maru Metal Solutions',
+              rows: MENU_BUTTONS.map((btn, idx) => ({
+                id: `menu_${idx}`,
+                title: btn.title.slice(0, 24),
+                description: btn.desc.slice(0, 72)
+              }))
+            }
+          ]
+        }
+      }
     })
   });
 
   const data = await res.json();
   if (data.error) {
-    console.error('WhatsApp sendMessage error:', JSON.stringify(data.error));
+    console.error('WhatsApp interactive send error, falling back to plain text:', JSON.stringify(data.error));
+    await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${WHATSAPP_TOKEN}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        to: toPhone,
+        type: 'text',
+        text: { body: text.slice(0, 4000) }
+      })
+    });
   }
 }
 
@@ -439,10 +558,12 @@ app.get('/webhook/meta', (req, res) => {
 });
 
 // =========================================================================
-// META INCOMING MESSAGES (Facebook Messenger & Instagram DMs)
+// META INCOMING MESSAGES & MENU POSTBACKS (Facebook Messenger & Instagram)
 // =========================================================================
 app.post('/webhook/meta', async (req, res) => {
   const body = req.body;
+  console.log('Incoming Meta webhook:', JSON.stringify(body));
+
   if (body.object !== 'page' && body.object !== 'instagram') {
     res.sendStatus(404);
     return;
@@ -453,27 +574,38 @@ app.post('/webhook/meta', async (req, res) => {
 
   for (const entry of body.entry || []) {
     for (const event of entry.messaging || []) {
-      if (!event.message || event.message.is_echo) continue;
+      if (event.message?.is_echo) continue;
 
-      const senderId = event.sender.id;
+      const senderId = event.sender?.id;
+      if (!senderId) continue;
+
       const logKey = `${platform.toLowerCase()}_${senderId}`;
       const displayName = `${platform} User`;
 
       try {
-        let userText = event.message.text ? event.message.text.trim() : '';
+        let userText = '';
         let mediaPart = null;
         let mediaLabel = '';
 
-        if (!userText && event.message.attachments && event.message.attachments.length > 0) {
-          const att = event.message.attachments[0];
-          if (att.type === 'image' && att.payload?.url) {
-            mediaPart = await downloadUrlAsBase64(att.payload.url, 'image/jpeg');
-            mediaLabel = 'Sent a photo';
-            userText = 'Please analyze this photo and let me know what Maru Metal Industry PLC can do for this.';
-          } else if (att.type === 'audio' && att.payload?.url) {
-            mediaPart = await downloadUrlAsBase64(att.payload.url, 'audio/mp4');
-            mediaLabel = 'Sent a voice note';
-            userText = 'Listen to this customer voice message and reply naturally in the exact same language they spoke.';
+        // Handle Persistent Menu / Ice Breaker / Get Started Postbacks
+        if (event.postback?.payload) {
+          userText = event.postback.payload === 'GET_STARTED' ? 'Hello' : event.postback.payload.trim();
+        } else if (event.message) {
+          if (event.message.quick_reply?.payload) {
+            userText = event.message.quick_reply.payload.trim();
+          } else if (event.message.text) {
+            userText = event.message.text.trim();
+          } else if (event.message.attachments && event.message.attachments.length > 0) {
+            const att = event.message.attachments[0];
+            if (att.type === 'image' && att.payload?.url) {
+              mediaPart = await downloadUrlAsBase64(att.payload.url, 'image/jpeg');
+              mediaLabel = 'Sent a photo';
+              userText = 'Please analyze this photo and let me know what Maru Metal Industry PLC can do for this.';
+            } else if (att.type === 'audio' && att.payload?.url) {
+              mediaPart = await downloadUrlAsBase64(att.payload.url, 'audio/mp4');
+              mediaLabel = 'Sent a voice note';
+              userText = 'Listen to this customer voice message and reply naturally in the exact same language they spoke.';
+            }
           }
         }
 
@@ -484,6 +616,12 @@ app.post('/webhook/meta', async (req, res) => {
         }
 
         recordCustomerLog(logKey, displayName, platform, 'Customer', mediaPart ? `[${mediaLabel}] ${userText}` : userText, platform);
+
+        if (userText === '📍 Location & Contact' || userText.includes('Location & Contact')) {
+          recordCustomerLog(logKey, displayName, platform, 'Assistant', LOCATION_CONTACT_CARD_EN, platform);
+          await sendMetaMessage(senderId, LOCATION_CONTACT_CARD_EN, true);
+          continue;
+        }
 
         let reply = await askAssistant(logKey, userText, mediaPart, mediaLabel);
         const contactCard = getContactCard(`${userText} ${reply}`);
@@ -513,7 +651,7 @@ app.post('/webhook/meta', async (req, res) => {
           recordCustomerLog(logKey, displayName, platform, 'Assistant', reply, platform);
         }
 
-        await sendMetaMessage(senderId, reply);
+        await sendMetaMessage(senderId, reply, true);
       } catch (err) {
         console.error(`${platform} message processing error:`, err);
       }
@@ -564,6 +702,9 @@ app.post('/webhook/whatsapp', async (req, res) => {
 
           if (msg.type === 'text' && msg.text?.body) {
             userText = msg.text.body.trim();
+          } else if (msg.type === 'interactive' && msg.interactive?.list_reply) {
+            const idx = Number(msg.interactive.list_reply.id.replace('menu_', ''));
+            userText = MENU_BUTTONS[idx]?.payload || msg.interactive.list_reply.title;
           } else if (msg.type === 'image' && msg.image?.id) {
             mediaPart = await downloadWhatsAppMediaAsBase64(msg.image.id, msg.image.mime_type || 'image/jpeg');
             mediaLabel = 'Sent a photo';
@@ -580,6 +721,12 @@ app.post('/webhook/whatsapp', async (req, res) => {
           const logEntry = customerLogs.get(logKey);
           if (logEntry && !logEntry.phones.includes(`+${senderPhone}`)) {
             logEntry.phones.push(`+${senderPhone}`);
+          }
+
+          if (userText === '📍 Location & Contact' || userText.includes('Location & Contact')) {
+            recordCustomerLog(logKey, profileName, `+${senderPhone}`, 'Assistant', LOCATION_CONTACT_CARD_EN, 'WhatsApp');
+            await sendWhatsAppMessage(senderPhone, LOCATION_CONTACT_CARD_EN);
+            continue;
           }
 
           let reply = await askAssistant(logKey, userText, mediaPart, mediaLabel);
@@ -802,18 +949,8 @@ app.post('/webhook/telegram', async (req, res) => {
     }
 
     if (text === '📍 Location & Contact') {
-      const contactMsg =
-        'Maru Metal Industry PLC — Addis Ababa, Ethiopia\n\n' +
-        'Marketing Contact: Luya Abebe (Marketing Department)\n' +
-        'Direct Phone: +251 911 858 889\n' +
-        'Direct Email: luyaabebe@maruplc.com\n\n' +
-        'Address: Woreda 05, Akaki/Kality Subcity (Facilities in Akaki/Kality & Kera)\n' +
-        'Working Hours: 09:00 AM – 05:00 PM\n' +
-        'Office Lines: +251 11 437 59 73 | +251 11 439 82 54 | +251 11 462 43 10 | +251 99 359 79 28\n' +
-        'General Email: info@maruplc.com\n' +
-        'Website: www.maruplc.com';
-      recordCustomerLog(chatId, senderName, username, 'Assistant', contactMsg, 'Telegram');
-      await sendTelegramMessage(chatId, contactMsg, MAIN_MENU_KEYBOARD);
+      recordCustomerLog(chatId, senderName, username, 'Assistant', LOCATION_CONTACT_CARD_EN, 'Telegram');
+      await sendTelegramMessage(chatId, LOCATION_CONTACT_CARD_EN, MAIN_MENU_KEYBOARD);
       return;
     }
 
@@ -858,4 +995,5 @@ app.post('/webhook/telegram', async (req, res) => {
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log('Maru Metal Industry PLC Assistant Server Live');
+  setupMetaMessengerProfile();
 });
