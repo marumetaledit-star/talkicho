@@ -8,6 +8,8 @@ app.use(express.json());
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 const TELEGRAM_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const OWNER_ID = String(process.env.OWNER_TELEGRAM_ID || '').trim();
+const META_PAGE_TOKEN = process.env.META_PAGE_TOKEN;
+const META_VERIFY_TOKEN = process.env.META_VERIFY_TOKEN || 'maru_metal_2026';
 
 // Short-term AI context per customer (keeps last 6 turns for fast responses)
 const chatHistory = new Map();
@@ -86,12 +88,13 @@ function extractContactDetails(text) {
   };
 }
 
-function recordCustomerLog(chatId, senderName, username, role, text) {
+function recordCustomerLog(chatId, senderName, username, role, text, platform = 'Telegram') {
   const id = String(chatId);
   if (OWNER_ID && id === OWNER_ID) return;
 
   const existing = customerLogs.get(id) || {
     chatId: id,
+    platform,
     name: senderName,
     username,
     phones: [],
@@ -101,6 +104,7 @@ function recordCustomerLog(chatId, senderName, username, role, text) {
     messages: []
   };
 
+  existing.platform = platform || existing.platform;
   existing.name = senderName || existing.name;
   existing.username = username || existing.username;
   existing.lastActive = new Date().toLocaleString('en-GB', { timeZone: 'Africa/Addis_Ababa' });
@@ -177,6 +181,37 @@ async function sendTelegramVoice(chatId, audioBuffer, mimeType = 'audio/wav') {
   }
 }
 
+// Sends text reply back to Facebook Messenger or Instagram DM
+async function sendMetaMessage(recipientId, text) {
+  if (!META_PAGE_TOKEN) {
+    console.error('META_PAGE_TOKEN is missing in environment variables.');
+    return;
+  }
+
+  const url = `https://graph.facebook.com/v21.0/me/messages?access_token=${META_PAGE_TOKEN}`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      recipient: { id: recipientId },
+      message: { text: text.slice(0, 1950) }
+    })
+  });
+
+  const data = await res.json();
+  if (data.error) {
+    console.error('Meta sendMessage error:', JSON.stringify(data.error));
+  }
+}
+
+async function downloadUrlAsBase64(fileUrl, fallbackMime) {
+  const fileRes = await fetch(fileUrl);
+  const arrayBuffer = await fileRes.arrayBuffer();
+  const base64Data = Buffer.from(arrayBuffer).toString('base64');
+  const contentType = fileRes.headers.get('content-type') || fallbackMime;
+  return { inlineData: { data: base64Data, mimeType: contentType.split(';')[0] } };
+}
+
 async function downloadTelegramFileAsBase64(fileId, fallbackMime) {
   const fileInfoRes = await fetch(`https://api.telegram.org/bot${TELEGRAM_TOKEN}/getFile?file_id=${fileId}`);
   const fileInfo = await fileInfoRes.json();
@@ -221,7 +256,6 @@ function pcmToWavBuffer(pcmBuffer, sampleRate = 24000, numChannels = 1, bitsPerS
 }
 
 async function generateGeminiVoice(textToSpeak) {
-  // Uses the fast lite TTS model first for rapid voice delivery
   const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts', 'gemini-2.5-flash-preview-tts'];
   for (const modelName of ttsModels) {
     try {
@@ -255,18 +289,20 @@ async function generateGeminiVoice(textToSpeak) {
 }
 
 function getConversationContext(chatId, newMessage) {
-  const history = chatHistory.get(chatId) || [];
+  const key = String(chatId);
+  const history = chatHistory.get(key) || [];
   history.push(`Customer: ${newMessage}`);
   if (history.length > 6) history.shift();
-  chatHistory.set(chatId, history);
+  chatHistory.set(key, history);
   return history.join('\n');
 }
 
 function saveBotReply(chatId, botReply) {
-  const history = chatHistory.get(chatId) || [];
+  const key = String(chatId);
+  const history = chatHistory.get(key) || [];
   history.push(`Assistant: ${botReply}`);
   if (history.length > 6) history.shift();
-  chatHistory.set(chatId, history);
+  chatHistory.set(key, history);
 }
 
 async function askAssistant(chatId, userMessage, mediaPart = null, mediaLabel = '') {
@@ -274,7 +310,6 @@ async function askAssistant(chatId, userMessage, mediaPart = null, mediaLabel = 
   const conversationPrompt = getConversationContext(chatId, loggedText);
   const contents = mediaPart ? [conversationPrompt, mediaPart] : conversationPrompt;
 
-  // Fast lite model first for ~1-2s latency, with 3.8-flash fallback
   const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
   let lastError;
 
@@ -305,6 +340,103 @@ app.get('/', (req, res) => {
   res.send('Maru Metal Industry PLC Assistant is live.');
 });
 
+// =========================================================================
+// META WEBHOOK VERIFICATION (Facebook Messenger & Instagram)
+// =========================================================================
+app.get('/webhook/meta', (req, res) => {
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challenge = req.query['hub.challenge'];
+
+  if (mode === 'subscribe' && token === META_VERIFY_TOKEN) {
+    console.log('Meta webhook verified successfully.');
+    res.status(200).send(challenge);
+  } else {
+    res.sendStatus(403);
+  }
+});
+
+// =========================================================================
+// META INCOMING MESSAGES (Facebook Messenger & Instagram DMs)
+// =========================================================================
+app.post('/webhook/meta', async (req, res) => {
+  const body = req.body;
+  if (body.object !== 'page' && body.object !== 'instagram') {
+    res.sendStatus(404);
+    return;
+  }
+
+  res.status(200).send('EVENT_RECEIVED');
+  const platform = body.object === 'instagram' ? 'Instagram' : 'Facebook';
+
+  for (const entry of body.entry || []) {
+    for (const event of entry.messaging || []) {
+      if (!event.message || event.message.is_echo) continue;
+
+      const senderId = event.sender.id;
+      const logKey = `${platform.toLowerCase()}_${senderId}`;
+      const displayName = `${platform} User`;
+
+      try {
+        let userText = event.message.text ? event.message.text.trim() : '';
+        let mediaPart = null;
+        let mediaLabel = '';
+
+        if (!userText && event.message.attachments && event.message.attachments.length > 0) {
+          const att = event.message.attachments[0];
+          if (att.type === 'image' && att.payload?.url) {
+            mediaPart = await downloadUrlAsBase64(att.payload.url, 'image/jpeg');
+            mediaLabel = 'Sent a photo';
+            userText = 'Please analyze this photo and let me know what Maru Metal Industry PLC can do for this.';
+          } else if (att.type === 'audio' && att.payload?.url) {
+            mediaPart = await downloadUrlAsBase64(att.payload.url, 'audio/mp4');
+            mediaLabel = 'Sent a voice note';
+            userText = 'Listen to this customer voice message and reply naturally in the exact same language they spoke.';
+          }
+        }
+
+        if (!userText && !mediaPart) continue;
+
+        recordCustomerLog(logKey, displayName, platform, 'Customer', mediaPart ? `[${mediaLabel}] ${userText}` : userText, platform);
+
+        let reply = await askAssistant(logKey, userText, mediaPart, mediaLabel);
+
+        if (reply.includes('[SHOW_CONTACT]')) {
+          reply = reply.replace('[SHOW_CONTACT]', MARKETING_CONTACT_CARD).trim();
+        }
+
+        if (reply.includes('[ESCALATE_LEAD]')) {
+          reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${MARKETING_CONTACT_CARD}`;
+          recordCustomerLog(logKey, displayName, platform, 'Assistant', reply, platform);
+          const log = customerLogs.get(logKey);
+          if (log) log.escalated = true;
+
+          if (OWNER_ID) {
+            const phoneStr = log?.phones?.length ? log.phones.join(', ') : 'Check transcript';
+            const fullTranscript = log ? log.messages.join('\n') : userText;
+            const alertText =
+              `🚨 Maru Metal — New ${platform} Lead\n\n` +
+              `📱 Platform: ${platform}\n` +
+              `🆔 User ID: ${senderId}\n` +
+              `📞 Detected Phone: ${phoneStr}\n\n` +
+              `💬 Full Conversation:\n${fullTranscript}`;
+            await sendLongTelegramMessage(OWNER_ID, alertText);
+          }
+        } else {
+          recordCustomerLog(logKey, displayName, platform, 'Assistant', reply, platform);
+        }
+
+        await sendMetaMessage(senderId, reply);
+      } catch (err) {
+        console.error(`${platform} message processing error:`, err);
+      }
+    }
+  }
+});
+
+// =========================================================================
+// TELEGRAM WEBHOOK
+// =========================================================================
 app.post('/webhook/telegram', async (req, res) => {
   res.sendStatus(200);
 
@@ -334,7 +466,7 @@ app.post('/webhook/telegram', async (req, res) => {
           const emailStr = log.emails.length > 0 ? log.emails.join(', ') : 'Not shared yet';
           const status = log.escalated ? '🔥 Quote/Lead Requested' : '💬 Browsing/Chatting';
           summary +=
-            `${index}. ${log.name} (${log.username})\n` +
+            `${index}. [${log.platform}] ${log.name} (${log.username})\n` +
             `   ID: ${log.chatId}\n` +
             `   Status: ${status}\n` +
             `   Phone: ${phoneStr}\n` +
@@ -360,7 +492,7 @@ app.post('/webhook/telegram', async (req, res) => {
         const phoneStr = log.phones.length > 0 ? log.phones.join(', ') : 'Not shared yet';
         const emailStr = log.emails.length > 0 ? log.emails.join(', ') : 'Not shared yet';
         const transcript =
-          `🗂️ Full Conversation Transcript\n\n` +
+          `🗂️ Full Conversation Transcript (${log.platform})\n\n` +
           `👤 Customer: ${log.name} (${log.username})\n` +
           `🆔 Chat ID: ${log.chatId}\n` +
           `📞 Phone: ${phoneStr}\n` +
@@ -380,13 +512,13 @@ app.post('/webhook/telegram', async (req, res) => {
       }
     }
 
-    // 1. Handle Voice / Audio messages (sends text immediately, then voice note right after)
+    // 1. Handle Voice / Audio messages
     if (message.voice || message.audio) {
       sendChatAction(chatId, 'record_voice').catch(() => {});
       const audioObj = message.voice || message.audio;
       const audioPart = await downloadTelegramFileAsBase64(audioObj.file_id, audioObj.mime_type || 'audio/ogg');
 
-      recordCustomerLog(chatId, senderName, username, 'Customer', '[Sent a voice message]');
+      recordCustomerLog(chatId, senderName, username, 'Customer', '[Sent a voice message]', 'Telegram');
 
       let reply = await askAssistant(
         chatId,
@@ -401,7 +533,7 @@ app.post('/webhook/telegram', async (req, res) => {
 
       if (reply.includes('[ESCALATE_LEAD]')) {
         reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${MARKETING_CONTACT_CARD}`;
-        recordCustomerLog(chatId, senderName, username, 'Assistant', reply);
+        recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
         const log = customerLogs.get(String(chatId));
         if (log) log.escalated = true;
 
@@ -417,10 +549,9 @@ app.post('/webhook/telegram', async (req, res) => {
           await sendLongTelegramMessage(OWNER_ID, alertText);
         }
       } else {
-        recordCustomerLog(chatId, senderName, username, 'Assistant', reply);
+        recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
       }
 
-      // Send text right away so there's zero perceived lag, then send voice note
       await sendTelegramMessage(chatId, reply, MAIN_MENU_KEYBOARD);
       sendChatAction(chatId, 'record_voice').catch(() => {});
       const voiceAudio = await generateGeminiVoice(reply);
@@ -438,7 +569,7 @@ app.post('/webhook/telegram', async (req, res) => {
       const caption = (message.caption || 'Please analyze this photo and let me know what Maru Metal Industry PLC can do for this.').trim();
       const imagePart = await downloadTelegramFileAsBase64(bestPhoto.file_id, 'image/jpeg');
 
-      recordCustomerLog(chatId, senderName, username, 'Customer', `[Sent a photo] ${caption}`);
+      recordCustomerLog(chatId, senderName, username, 'Customer', `[Sent a photo] ${caption}`, 'Telegram');
 
       let reply = await askAssistant(chatId, caption, imagePart, 'Sent a photo');
 
@@ -448,7 +579,7 @@ app.post('/webhook/telegram', async (req, res) => {
 
       if (reply.includes('[ESCALATE_LEAD]')) {
         reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${MARKETING_CONTACT_CARD}`;
-        recordCustomerLog(chatId, senderName, username, 'Assistant', reply);
+        recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
         const log = customerLogs.get(String(chatId));
         if (log) log.escalated = true;
 
@@ -464,7 +595,7 @@ app.post('/webhook/telegram', async (req, res) => {
           await sendLongTelegramMessage(OWNER_ID, alertText);
         }
       } else {
-        recordCustomerLog(chatId, senderName, username, 'Assistant', reply);
+        recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
       }
 
       await sendTelegramMessage(chatId, reply, MAIN_MENU_KEYBOARD);
@@ -473,15 +604,15 @@ app.post('/webhook/telegram', async (req, res) => {
 
     // 3. Handle Text messages
     const text = message.text.trim();
-    recordCustomerLog(chatId, senderName, username, 'Customer', text);
+    recordCustomerLog(chatId, senderName, username, 'Customer', text, 'Telegram');
 
     if (text === '/start' || text === '/menu') {
-      chatHistory.delete(chatId);
+      chatHistory.delete(String(chatId));
       const welcomeMsg =
         'ሰላም! እንኳን ወደ ማሩ ሜታል ኢንዱስትሪ ኃ.የተ.የግ.ማ (Maru Metal Industry PLC) በደህና መጡ። ከ1967 ዓ.ም ጀምሮ ለ50 ዓመታት በጥራት ስናገለግል ቆይተናል።\n\n' +
         'Welcome to Maru Metal Industry PLC — celebrating 50 years of precision engineering in Ethiopia! Choose a topic below, chat with me anytime, send a voice note, or share a photo in Amharic or English:';
       saveBotReply(chatId, welcomeMsg);
-      recordCustomerLog(chatId, senderName, username, 'Assistant', welcomeMsg);
+      recordCustomerLog(chatId, senderName, username, 'Assistant', welcomeMsg, 'Telegram');
       await sendTelegramMessage(chatId, welcomeMsg, MAIN_MENU_KEYBOARD);
       return;
     }
@@ -497,7 +628,7 @@ app.post('/webhook/telegram', async (req, res) => {
         'Office Lines: +251 11 437 59 73 | +251 11 439 82 54 | +251 11 462 43 10 | +251 99 359 79 28\n' +
         'General Email: info@maruplc.com\n' +
         'Website: www.maruplc.com';
-      recordCustomerLog(chatId, senderName, username, 'Assistant', contactMsg);
+      recordCustomerLog(chatId, senderName, username, 'Assistant', contactMsg, 'Telegram');
       await sendTelegramMessage(chatId, contactMsg, MAIN_MENU_KEYBOARD);
       return;
     }
@@ -510,7 +641,7 @@ app.post('/webhook/telegram', async (req, res) => {
 
     if (reply.includes('[ESCALATE_LEAD]')) {
       reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${MARKETING_CONTACT_CARD}`;
-      recordCustomerLog(chatId, senderName, username, 'Assistant', reply);
+      recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
       const log = customerLogs.get(String(chatId));
       if (log) log.escalated = true;
 
@@ -526,7 +657,7 @@ app.post('/webhook/telegram', async (req, res) => {
         await sendLongTelegramMessage(OWNER_ID, alertText);
       }
     } else {
-      recordCustomerLog(chatId, senderName, username, 'Assistant', reply);
+      recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
     }
 
     await sendTelegramMessage(chatId, reply, MAIN_MENU_KEYBOARD);
