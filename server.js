@@ -10,11 +10,10 @@ const TELEGRAM_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const OWNER_ID = String(process.env.OWNER_TELEGRAM_ID || '').trim();
 const META_PAGE_TOKEN = process.env.META_PAGE_TOKEN;
 const META_VERIFY_TOKEN = process.env.META_VERIFY_TOKEN || 'maru_metal_2026';
+const WHATSAPP_TOKEN = process.env.WHATSAPP_TOKEN;
+const WHATSAPP_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID;
 
-// Short-term AI context per customer (keeps last 6 turns for fast responses)
 const chatHistory = new Map();
-
-// Full customer CRM & transcript log for owner review
 const customerLogs = new Map();
 
 const MARKETING_CONTACT_CARD_EN =
@@ -220,7 +219,6 @@ async function sendMetaTyping(recipientId) {
   }).catch(() => {});
 }
 
-// Sends text reply back to Facebook Messenger or Instagram DM
 async function sendMetaMessage(recipientId, text) {
   if (!META_PAGE_TOKEN) {
     console.error('META_PAGE_TOKEN is missing in environment variables.');
@@ -241,6 +239,51 @@ async function sendMetaMessage(recipientId, text) {
   if (data.error) {
     console.error('Meta sendMessage error:', JSON.stringify(data.error));
   }
+}
+
+async function sendWhatsAppMessage(toPhone, text) {
+  if (!WHATSAPP_TOKEN || !WHATSAPP_PHONE_NUMBER_ID) {
+    console.error('WHATSAPP_TOKEN or WHATSAPP_PHONE_NUMBER_ID is missing.');
+    return;
+  }
+
+  const url = `https://graph.facebook.com/v21.0/${WHATSAPP_PHONE_NUMBER_ID}/messages`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${WHATSAPP_TOKEN}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp',
+      to: toPhone,
+      type: 'text',
+      text: { body: text.slice(0, 4000) }
+    })
+  });
+
+  const data = await res.json();
+  if (data.error) {
+    console.error('WhatsApp sendMessage error:', JSON.stringify(data.error));
+  }
+}
+
+async function downloadWhatsAppMediaAsBase64(mediaId, fallbackMime) {
+  const metaRes = await fetch(`https://graph.facebook.com/v21.0/${mediaId}`, {
+    headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` }
+  });
+  const metaData = await metaRes.json();
+  if (!metaData.url) {
+    throw new Error('Could not retrieve WhatsApp media URL');
+  }
+
+  const fileRes = await fetch(metaData.url, {
+    headers: { Authorization: `Bearer ${WHATSAPP_TOKEN}` }
+  });
+  const arrayBuffer = await fileRes.arrayBuffer();
+  const base64Data = Buffer.from(arrayBuffer).toString('base64');
+  const contentType = metaData.mime_type || fileRes.headers.get('content-type') || fallbackMime;
+  return { inlineData: { data: base64Data, mimeType: contentType.split(';')[0] } };
 }
 
 async function downloadUrlAsBase64(fileUrl, fallbackMime) {
@@ -349,8 +392,7 @@ async function askAssistant(chatId, userMessage, mediaPart = null, mediaLabel = 
   const conversationPrompt = getConversationContext(chatId, loggedText);
   const contents = mediaPart ? [conversationPrompt, mediaPart] : conversationPrompt;
 
-  // Use valid, low-latency Gemini Flash models directly (no failed first-model delay)
-  const modelsToTry = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+  const modelsToTry = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
   let lastError;
 
   for (const modelName of modelsToTry) {
@@ -361,8 +403,7 @@ async function askAssistant(chatId, userMessage, mediaPart = null, mediaLabel = 
         config: {
           systemInstruction: SYSTEM_PROMPT,
           temperature: 0.15,
-          maxOutputTokens: 350,
-          thinkingConfig: { thinkingBudget: 0 }
+          maxOutputTokens: 350
         }
       });
       if (response.text) {
@@ -481,6 +522,104 @@ app.post('/webhook/meta', async (req, res) => {
 });
 
 // =========================================================================
+// WHATSAPP CLOUD API WEBHOOK VERIFICATION & INCOMING MESSAGES
+// =========================================================================
+app.get('/webhook/whatsapp', (req, res) => {
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challenge = req.query['hub.challenge'];
+
+  if (mode === 'subscribe' && token === META_VERIFY_TOKEN) {
+    console.log('WhatsApp webhook verified successfully.');
+    res.status(200).send(challenge);
+  } else {
+    res.sendStatus(403);
+  }
+});
+
+app.post('/webhook/whatsapp', async (req, res) => {
+  const body = req.body;
+  if (body.object !== 'whatsapp_business_account') {
+    res.sendStatus(404);
+    return;
+  }
+
+  res.status(200).send('EVENT_RECEIVED');
+
+  for (const entry of body.entry || []) {
+    for (const change of entry.changes || []) {
+      const value = change.value;
+      const messages = value?.messages || [];
+      const contacts = value?.contacts || [];
+
+      for (const msg of messages) {
+        const senderPhone = msg.from;
+        const profileName = contacts.find((c) => c.wa_id === senderPhone)?.profile?.name || 'WhatsApp Customer';
+        const logKey = `whatsapp_${senderPhone}`;
+
+        try {
+          let userText = '';
+          let mediaPart = null;
+          let mediaLabel = '';
+
+          if (msg.type === 'text' && msg.text?.body) {
+            userText = msg.text.body.trim();
+          } else if (msg.type === 'image' && msg.image?.id) {
+            mediaPart = await downloadWhatsAppMediaAsBase64(msg.image.id, msg.image.mime_type || 'image/jpeg');
+            mediaLabel = 'Sent a photo';
+            userText = (msg.image.caption || 'Please analyze this photo and let me know what Maru Metal Industry PLC can do for this.').trim();
+          } else if (msg.type === 'audio' && msg.audio?.id) {
+            mediaPart = await downloadWhatsAppMediaAsBase64(msg.audio.id, msg.audio.mime_type || 'audio/ogg');
+            mediaLabel = 'Sent a voice note';
+            userText = 'Listen to this customer voice message and reply ONLY in the exact same language they spoke.';
+          }
+
+          if (!userText && !mediaPart) continue;
+
+          recordCustomerLog(logKey, profileName, `+${senderPhone}`, 'Customer', mediaPart ? `[${mediaLabel}] ${userText}` : userText, 'WhatsApp');
+          const logEntry = customerLogs.get(logKey);
+          if (logEntry && !logEntry.phones.includes(`+${senderPhone}`)) {
+            logEntry.phones.push(`+${senderPhone}`);
+          }
+
+          let reply = await askAssistant(logKey, userText, mediaPart, mediaLabel);
+          const contactCard = getContactCard(`${userText} ${reply}`);
+
+          if (reply.includes('[SHOW_CONTACT]')) {
+            reply = reply.replace('[SHOW_CONTACT]', contactCard).trim();
+          }
+
+          if (reply.includes('[ESCALATE_LEAD]')) {
+            reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${contactCard}`;
+            recordCustomerLog(logKey, profileName, `+${senderPhone}`, 'Assistant', reply, 'WhatsApp');
+            const log = customerLogs.get(logKey);
+            if (log) log.escalated = true;
+
+            if (OWNER_ID) {
+              const phoneStr = log?.phones?.length ? log.phones.join(', ') : `+${senderPhone}`;
+              const fullTranscript = log ? log.messages.join('\n') : userText;
+              const alertText =
+                `🚨 Maru Metal — New WhatsApp Lead\n\n` +
+                `📱 Platform: WhatsApp\n` +
+                `👤 Customer: ${profileName}\n` +
+                `📞 Phone: ${phoneStr}\n\n` +
+                `💬 Full Conversation:\n${fullTranscript}`;
+              await sendLongTelegramMessage(OWNER_ID, alertText);
+            }
+          } else {
+            recordCustomerLog(logKey, profileName, `+${senderPhone}`, 'Assistant', reply, 'WhatsApp');
+          }
+
+          await sendWhatsAppMessage(senderPhone, reply);
+        } catch (err) {
+          console.error('WhatsApp message processing error:', err);
+        }
+      }
+    }
+  }
+});
+
+// =========================================================================
 // TELEGRAM WEBHOOK
 // =========================================================================
 app.post('/webhook/telegram', async (req, res) => {
@@ -495,7 +634,6 @@ app.post('/webhook/telegram', async (req, res) => {
   const username = message.from?.username ? `@${message.from.username}` : 'No username';
 
   try {
-    // Private Owner Admin Commands
     if (isOwner && message.text) {
       const adminCmd = message.text.trim();
 
@@ -558,7 +696,6 @@ app.post('/webhook/telegram', async (req, res) => {
       }
     }
 
-    // 1. Handle Voice / Audio messages
     if (message.voice || message.audio) {
       sendChatAction(chatId, 'record_voice').catch(() => {});
       const audioObj = message.voice || message.audio;
@@ -611,7 +748,6 @@ app.post('/webhook/telegram', async (req, res) => {
 
     sendChatAction(chatId, 'typing').catch(() => {});
 
-    // 2. Handle Photo messages
     if (message.photo && message.photo.length > 0) {
       const bestPhoto = message.photo[message.photo.length - 1];
       const caption = (message.caption || 'Please analyze this photo and let me know what Maru Metal Industry PLC can do for this.').trim();
@@ -651,7 +787,6 @@ app.post('/webhook/telegram', async (req, res) => {
       return;
     }
 
-    // 3. Handle Text messages
     const text = message.text.trim();
     recordCustomerLog(chatId, senderName, username, 'Customer', text, 'Telegram');
 
@@ -685,42 +820,4 @@ app.post('/webhook/telegram', async (req, res) => {
     let reply = await askAssistant(chatId, text);
     const contactCard = getContactCard(`${text} ${reply}`);
 
-    if (reply.includes('[SHOW_CONTACT]')) {
-      reply = reply.replace('[SHOW_CONTACT]', contactCard).trim();
-    }
-
-    if (reply.includes('[ESCALATE_LEAD]')) {
-      reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${contactCard}`;
-      recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
-      const log = customerLogs.get(String(chatId));
-      if (log) log.escalated = true;
-
-      if (OWNER_ID) {
-        const phoneStr = log?.phones?.length ? log.phones.join(', ') : 'Check transcript';
-        const fullTranscript = log ? log.messages.join('\n') : text;
-        const alertText =
-          `🚨 Maru Metal — New Customer Lead\n\n` +
-          `👤 Customer: ${senderName} (${username})\n` +
-          `🆔 Chat ID: ${chatId}\n` +
-          `📞 Detected Phone: ${phoneStr}\n\n` +
-          `💬 Full Conversation:\n${fullTranscript}`;
-        await sendLongTelegramMessage(OWNER_ID, alertText);
-      }
-    } else {
-      recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
-    }
-
-    await sendTelegramMessage(chatId, reply, MAIN_MENU_KEYBOARD);
-  } catch (err) {
-    console.error('Webhook processing error:', err);
-    await sendTelegramMessage(
-      chatId,
-      'ይቅርታ፣ ሲስተሙ ላይ ትንሽ መቆራረጥ አጋጥሟል። እባክዎ ትንሽ ቆይተው እንደገና ይሞክሩ።\n\nSorry, there was a temporary connection issue. Please try again shortly.'
-    );
-  }
-});
-
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
-  console.log('Maru Metal Industry PLC Assistant Server Live');
-});
+    if (reply.includes('
