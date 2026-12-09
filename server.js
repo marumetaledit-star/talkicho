@@ -288,7 +288,6 @@ async function sendMetaTyping(recipientId) {
   }).catch(() => {});
 }
 
-// Sends clickable Carousel Button Cards inside Messenger (works on both Desktop Web & Mobile)
 async function sendMetaButtonCarousel(recipientId) {
   if (!META_PAGE_TOKEN) return;
   const url = `https://graph.facebook.com/v21.0/me/messages?access_token=${META_PAGE_TOKEN}`;
@@ -321,7 +320,7 @@ async function sendMetaButtonCarousel(recipientId) {
     }
   ];
 
-  const res = await fetch(url, {
+  await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -338,12 +337,7 @@ async function sendMetaButtonCarousel(recipientId) {
         quick_replies: META_QUICK_REPLIES
       }
     })
-  });
-
-  const data = await res.json();
-  if (data.error) {
-    console.error('Meta carousel template error:', JSON.stringify(data.error));
-  }
+  }).catch((err) => console.error('Meta carousel template error:', err));
 }
 
 async function sendMetaMessage(recipientId, text, includeQuickReplies = true) {
@@ -372,7 +366,6 @@ async function sendMetaMessage(recipientId, text, includeQuickReplies = true) {
 
   const data = await res.json();
   if (data.error) {
-    console.error('Meta sendMessage with quick_replies failed, retrying plain text:', JSON.stringify(data.error));
     await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -424,7 +417,6 @@ async function sendWhatsAppMessage(toPhone, text) {
 
   const data = await res.json();
   if (data.error) {
-    console.error('WhatsApp interactive send error, falling back to plain text:', JSON.stringify(data.error));
     await fetch(url, {
       method: 'POST',
       headers: {
@@ -565,7 +557,8 @@ async function askAssistant(chatId, userMessage, mediaPart = null, mediaLabel = 
   const conversationPrompt = getConversationContext(chatId, loggedText);
   const contents = mediaPart ? [conversationPrompt, mediaPart] : conversationPrompt;
 
-  const modelsToTry = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+  // Use ultra-fast Lite model first for ~1s replies, with full 3.8-flash as backup
+  const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
   let lastError;
 
   for (const modelName of modelsToTry) {
@@ -576,7 +569,7 @@ async function askAssistant(chatId, userMessage, mediaPart = null, mediaLabel = 
         config: {
           systemInstruction: SYSTEM_PROMPT,
           temperature: 0.15,
-          maxOutputTokens: 350
+          maxOutputTokens: 320
         }
       });
       if (response.text) {
@@ -604,7 +597,6 @@ app.get('/webhook/meta', (req, res) => {
   const challenge = req.query['hub.challenge'];
 
   if (mode === 'subscribe' && token === META_VERIFY_TOKEN) {
-    console.log('Meta webhook verified successfully.');
     res.status(200).send(challenge);
   } else {
     res.sendStatus(403);
@@ -676,17 +668,30 @@ app.post('/webhook/meta', async (req, res) => {
 
         let reply = await askAssistant(logKey, userText, mediaPart, mediaLabel);
         const contactCard = getContactCard(`${userText} ${reply}`);
+        let isLead = false;
 
         if (reply.includes('[SHOW_CONTACT]')) {
           reply = reply.replace('[SHOW_CONTACT]', contactCard).trim();
         }
 
         if (reply.includes('[ESCALATE_LEAD]')) {
+          isLead = true;
           reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${contactCard}`;
-          recordCustomerLog(logKey, displayName, platform, 'Assistant', reply, platform);
+        }
+
+        recordCustomerLog(logKey, displayName, platform, 'Assistant', reply, platform);
+
+        // Send customer reply immediately first
+        await sendMetaMessage(senderId, reply, true);
+
+        if (platform === 'Facebook' && isMenuTrigger(userText)) {
+          sendMetaButtonCarousel(senderId);
+        }
+
+        // Send owner lead alert in background without delaying customer reply
+        if (isLead) {
           const log = customerLogs.get(logKey);
           if (log) log.escalated = true;
-
           if (OWNER_ID) {
             const phoneStr = log?.phones?.length ? log.phones.join(', ') : 'Check transcript';
             const fullTranscript = log ? log.messages.join('\n') : userText;
@@ -696,17 +701,8 @@ app.post('/webhook/meta', async (req, res) => {
               `🆔 User ID: ${senderId}\n` +
               `📞 Detected Phone: ${phoneStr}\n\n` +
               `💬 Full Conversation:\n${fullTranscript}`;
-            await sendLongTelegramMessage(OWNER_ID, alertText);
+            sendLongTelegramMessage(OWNER_ID, alertText).catch(() => {});
           }
-        } else {
-          recordCustomerLog(logKey, displayName, platform, 'Assistant', reply, platform);
-        }
-
-        await sendMetaMessage(senderId, reply, true);
-
-        // On initial greeting or "menu", also send clickable button cards (visible on both Desktop & Mobile)
-        if (platform === 'Facebook' && isMenuTrigger(userText)) {
-          await sendMetaButtonCarousel(senderId);
         }
       } catch (err) {
         console.error(`${platform} message processing error:`, err);
@@ -724,7 +720,6 @@ app.get('/webhook/whatsapp', (req, res) => {
   const challenge = req.query['hub.challenge'];
 
   if (mode === 'subscribe' && token === META_VERIFY_TOKEN) {
-    console.log('WhatsApp webhook verified successfully.');
     res.status(200).send(challenge);
   } else {
     res.sendStatus(403);
@@ -787,17 +782,25 @@ app.post('/webhook/whatsapp', async (req, res) => {
 
           let reply = await askAssistant(logKey, userText, mediaPart, mediaLabel);
           const contactCard = getContactCard(`${userText} ${reply}`);
+          let isLead = false;
 
           if (reply.includes('[SHOW_CONTACT]')) {
             reply = reply.replace('[SHOW_CONTACT]', contactCard).trim();
           }
 
           if (reply.includes('[ESCALATE_LEAD]')) {
+            isLead = true;
             reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${contactCard}`;
-            recordCustomerLog(logKey, profileName, `+${senderPhone}`, 'Assistant', reply, 'WhatsApp');
+          }
+
+          recordCustomerLog(logKey, profileName, `+${senderPhone}`, 'Assistant', reply, 'WhatsApp');
+
+          // Send WhatsApp reply immediately first
+          await sendWhatsAppMessage(senderPhone, reply);
+
+          if (isLead) {
             const log = customerLogs.get(logKey);
             if (log) log.escalated = true;
-
             if (OWNER_ID) {
               const phoneStr = log?.phones?.length ? log.phones.join(', ') : `+${senderPhone}`;
               const fullTranscript = log ? log.messages.join('\n') : userText;
@@ -807,13 +810,9 @@ app.post('/webhook/whatsapp', async (req, res) => {
                 `👤 Customer: ${profileName}\n` +
                 `📞 Phone: ${phoneStr}\n\n` +
                 `💬 Full Conversation:\n${fullTranscript}`;
-              await sendLongTelegramMessage(OWNER_ID, alertText);
+              sendLongTelegramMessage(OWNER_ID, alertText).catch(() => {});
             }
-          } else {
-            recordCustomerLog(logKey, profileName, `+${senderPhone}`, 'Assistant', reply, 'WhatsApp');
           }
-
-          await sendWhatsAppMessage(senderPhone, reply);
         } catch (err) {
           console.error('WhatsApp message processing error:', err);
         }
@@ -914,17 +913,24 @@ app.post('/webhook/telegram', async (req, res) => {
       );
 
       const contactCard = getContactCard(reply);
+      let isLead = false;
 
       if (reply.includes('[SHOW_CONTACT]')) {
         reply = reply.replace('[SHOW_CONTACT]', contactCard).trim();
       }
 
       if (reply.includes('[ESCALATE_LEAD]')) {
+        isLead = true;
         reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${contactCard}`;
-        recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
+      }
+
+      recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
+
+      await sendTelegramMessage(chatId, reply, MAIN_MENU_KEYBOARD);
+
+      if (isLead) {
         const log = customerLogs.get(String(chatId));
         if (log) log.escalated = true;
-
         if (OWNER_ID) {
           const phoneStr = log?.phones?.length ? log.phones.join(', ') : 'Check transcript';
           const fullTranscript = log ? log.messages.join('\n') : 'Sent a voice message';
@@ -934,13 +940,10 @@ app.post('/webhook/telegram', async (req, res) => {
             `🆔 Chat ID: ${chatId}\n` +
             `📞 Detected Phone: ${phoneStr}\n\n` +
             `💬 Full Conversation:\n${fullTranscript}`;
-          await sendLongTelegramMessage(OWNER_ID, alertText);
+          sendLongTelegramMessage(OWNER_ID, alertText).catch(() => {});
         }
-      } else {
-        recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
       }
 
-      await sendTelegramMessage(chatId, reply, MAIN_MENU_KEYBOARD);
       sendChatAction(chatId, 'record_voice').catch(() => {});
       const voiceAudio = await generateGeminiVoice(reply);
       if (voiceAudio) {
@@ -960,17 +963,23 @@ app.post('/webhook/telegram', async (req, res) => {
 
       let reply = await askAssistant(chatId, caption, imagePart, 'Sent a photo');
       const contactCard = getContactCard(`${caption} ${reply}`);
+      let isLead = false;
 
       if (reply.includes('[SHOW_CONTACT]')) {
         reply = reply.replace('[SHOW_CONTACT]', contactCard).trim();
       }
 
       if (reply.includes('[ESCALATE_LEAD]')) {
+        isLead = true;
         reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${contactCard}`;
-        recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
+      }
+
+      recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
+      await sendTelegramMessage(chatId, reply, MAIN_MENU_KEYBOARD);
+
+      if (isLead) {
         const log = customerLogs.get(String(chatId));
         if (log) log.escalated = true;
-
         if (OWNER_ID) {
           const phoneStr = log?.phones?.length ? log.phones.join(', ') : 'Check transcript';
           const fullTranscript = log ? log.messages.join('\n') : caption;
@@ -980,13 +989,9 @@ app.post('/webhook/telegram', async (req, res) => {
             `🆔 Chat ID: ${chatId}\n` +
             `📞 Detected Phone: ${phoneStr}\n\n` +
             `💬 Full Conversation:\n${fullTranscript}`;
-          await sendLongTelegramMessage(OWNER_ID, alertText);
+          sendLongTelegramMessage(OWNER_ID, alertText).catch(() => {});
         }
-      } else {
-        recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
       }
-
-      await sendTelegramMessage(chatId, reply, MAIN_MENU_KEYBOARD);
       return;
     }
 
@@ -1012,17 +1017,23 @@ app.post('/webhook/telegram', async (req, res) => {
 
     let reply = await askAssistant(chatId, text);
     const contactCard = getContactCard(`${text} ${reply}`);
+    let isLead = false;
 
     if (reply.includes('[SHOW_CONTACT]')) {
       reply = reply.replace('[SHOW_CONTACT]', contactCard).trim();
     }
 
     if (reply.includes('[ESCALATE_LEAD]')) {
+      isLead = true;
       reply = `${reply.replace('[ESCALATE_LEAD]', '').trim()}\n\n${contactCard}`;
-      recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
+    }
+
+    recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
+    await sendTelegramMessage(chatId, reply, MAIN_MENU_KEYBOARD);
+
+    if (isLead) {
       const log = customerLogs.get(String(chatId));
       if (log) log.escalated = true;
-
       if (OWNER_ID) {
         const phoneStr = log?.phones?.length ? log.phones.join(', ') : 'Check transcript';
         const fullTranscript = log ? log.messages.join('\n') : text;
@@ -1032,13 +1043,9 @@ app.post('/webhook/telegram', async (req, res) => {
           `🆔 Chat ID: ${chatId}\n` +
           `📞 Detected Phone: ${phoneStr}\n\n` +
           `💬 Full Conversation:\n${fullTranscript}`;
-        await sendLongTelegramMessage(OWNER_ID, alertText);
+        sendLongTelegramMessage(OWNER_ID, alertText).catch(() => {});
       }
-    } else {
-      recordCustomerLog(chatId, senderName, username, 'Assistant', reply, 'Telegram');
     }
-
-    await sendTelegramMessage(chatId, reply, MAIN_MENU_KEYBOARD);
   } catch (err) {
     console.error('Webhook processing error:', err);
     await sendTelegramMessage(
